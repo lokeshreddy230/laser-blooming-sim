@@ -1,0 +1,15 @@
+# Core dependencies, pinned to the versions these results were produced with.
+# Reported numbers in docs/technical_brief.md come from exactly this stack.
+numpy==1.26.4
+scipy==1.17.0
+matplotlib==3.10.8
+
+# PyTorch: the CUDA 12.8 build was used (RTX 4050). For CPU-only, install
+# plain `torch==2.11.0`; everything runs, training is ~10x slower, and the
+# reported inference latency is a CPU number anyway.
+#   pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
+torch==2.11.0
+
+# Blender is NOT a pip dependency. blender/render_scene.py runs inside
+# Blender's own bundled Python (5.2.1 LTS used here, which ships numpy 2.3.4).
+# Nothing in /sim or /ai imports bpy.
