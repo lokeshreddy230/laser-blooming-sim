@@ -144,6 +144,88 @@ def objective(m: dict, prop: TorchPropagator, p_tx: torch.Tensor,
 
 
 # ---------------------------------------------------------------------------
+# Datasets and checkpoints -- single source of truth for replay
+# ---------------------------------------------------------------------------
+
+# (name, default size, sampling ranges, turbulence on?, generation seed).
+# Fixed seeds mean an evaluation split regenerated on a fresh clone draws the
+# same atmospheres as the one the published numbers came from.
+SPLITS = [
+    ("train", 192, IN_DIST, True, 11),
+    ("test", 48, IN_DIST, True, 22),
+    ("ood", 32, OOD, True, 33),
+    ("bloom_only", 16, IN_DIST, False, 44),
+]
+EVAL_SPLITS = ("test", "ood", "bloom_only")
+
+
+def load_checkpoint(tag: str, device, power: float | None = None,
+                    ds_tag: str | None = None) -> tuple:
+    """Rebuild a trained controller from data/controller_<tag>.pt.
+
+    Returns (model, stats, meta). Input width, transmit power and dataset
+    suffix are read from the CHECKPOINT, which is the only place that knows
+    what the model was trained on. An explicit `power` / `ds_tag` argument may
+    fill a gap in an old checkpoint, but may not contradict a recorded value:
+    evaluating a 3 kW model on 5 kW data is a silent error, not a choice.
+    """
+    path = DATA_DIR / f"controller_{tag}.pt"
+    if not path.exists():
+        raise SystemExit(f"no checkpoint at {path}")
+    ck = torch.load(path, map_location=device, weights_only=False)
+
+    def resolve(key, given, name):
+        recorded = ck.get(key)
+        if recorded is not None and given is not None and recorded != given:
+            raise SystemExit(
+                f"{name} mismatch for '{tag}': checkpoint records {recorded!r}, "
+                f"command line asked for {given!r}. Drop the flag to use the "
+                f"recorded value.")
+        if recorded is not None:
+            return recorded
+        if given is not None:
+            return given
+        raise SystemExit(
+            f"checkpoint '{tag}' predates {key} metadata; pass "
+            f"--{name.replace('_', '-')} explicitly")
+
+    meta = {
+        "tag": tag,
+        "wfs_only": bool(ck.get("wfs_only", False)),
+        "power_W": float(resolve("power_W", power, "power")),
+        "ds_tag": resolve("ds_tag", ds_tag, "ds_tag"),
+    }
+    model = ZernikeController(n_features=len(FEATURE_NAMES),
+                              wfs_only=meta["wfs_only"]).to(device)
+    model.load_state_dict(ck["state_dict"])
+    model.eval()
+    stats = {k: np.asarray(v) for k, v in ck["stats"].items()}
+    return model, stats, meta
+
+
+def ensure_splits(setup: TorchSetup, names, power: float, ds_tag: str,
+                  sizes: dict | None = None) -> None:
+    """Generate any of `names` whose ds_<name><ds_tag>.npz is missing.
+
+    Datasets are gitignored, so a fresh clone has the trained weights but no
+    data to evaluate them on. Rather than crash, build exactly the missing
+    splits, at the power and suffix the model was trained with.
+    """
+    sizes = sizes or {}
+    for name, n_default, ranges, turb, seed in SPLITS:
+        if name not in names:
+            continue
+        if (DATA_DIR / f"ds_{name}{ds_tag}.npz").exists():
+            continue
+        n_s = sizes.get(name, n_default)
+        print(f"  ds_{name}{ds_tag}.npz missing -> generating {n_s} samples "
+              f"at {power:.0f} W (seed {seed})")
+        b = generate(n_s, ranges, seed, setup, sg_order=6, turbulence=turb,
+                     power=power)
+        save(b, f"ds_{name}{ds_tag}")
+
+
+# ---------------------------------------------------------------------------
 # Training
 # ---------------------------------------------------------------------------
 
@@ -152,6 +234,7 @@ def train(setup: TorchSetup, bundle: dict, epochs: int = 40,
           lambda_ceiling: float = 300.0, lambda_peak: float = 60.0,
           peak_margin: float = 0.80, tag: str = "constrained",
           wfs_only: bool = False, seed: int = 0,
+          power: float = 5000.0, ds_tag: str = "",
           verbose: bool = True) -> dict:
     prop = TorchPropagator(setup)
     dev = prop.device
@@ -222,10 +305,20 @@ def train(setup: TorchSetup, bundle: dict, epochs: int = 40,
                   f"delivered {np.mean(delivered):7.1f} W")
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    # Record everything a later replay needs to rebuild the SAME model on the
+    # SAME data. Earlier checkpoints stored wfs_only but not power or ds_tag,
+    # so ai/export_case.py could not tell a 3 kW model from a 5 kW one and
+    # silently evaluated it against the 5 kW dataset.
     torch.save({"state_dict": model.state_dict(),
                 "lambda_ceiling": lambda_ceiling,
                 "lambda_peak": lambda_peak,
+                "peak_margin": peak_margin,
                 "wfs_only": wfs_only,
+                "power_W": float(power),
+                "ds_tag": ds_tag,
+                "tag": tag,
+                "seed": seed,
+                "epochs": epochs,
                 "stats": {k: v.tolist() if isinstance(v, np.ndarray) else v
                           for k, v in stats.items()}},
                DATA_DIR / f"controller_{tag}.pt")
@@ -396,50 +489,58 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0,
                     help="training shuffle/init seed, for reproducibility")
     ap.add_argument("--tag", default="constrained")
-    ap.add_argument("--power", type=float, default=5000.0)
-    ap.add_argument("--ds-tag", default="",
-                    help="suffix for dataset files, e.g. _3kw")
+    ap.add_argument("--power", type=float, default=None,
+                    help="transmit power in W (default 5000 when generating "
+                         "or training; read from the checkpoint when "
+                         "evaluating a saved model)")
+    ap.add_argument("--ds-tag", default=None,
+                    help="suffix for dataset files, e.g. _3kw (read from the "
+                         "checkpoint when evaluating a saved model)")
     ap.add_argument("--batch", type=int, default=8)
     args = ap.parse_args()
 
     setup = TorchSetup(grid_n=256, n_z=40)
     dev = TorchPropagator(setup).device
+    sizes = {"train": args.n_train, "test": args.n_test,
+             "ood": args.n_ood, "bloom_only": args.n_bloom}
+
+    replay = args.evaluate and not args.train
+    if replay:
+        # Evaluating a SAVED model: power, dataset suffix and input width all
+        # come from the checkpoint, so a fresh clone cannot mismatch them.
+        model, stats, meta = load_checkpoint(args.tag, dev, args.power,
+                                             args.ds_tag)
+        power, ds_tag = meta["power_W"], meta["ds_tag"]
+        print(f"replaying '{args.tag}': {power:.0f} W, ds_tag={ds_tag!r}, "
+              f"wfs_only={meta['wfs_only']}")
+        out = {"history": []}
+    else:
+        power = args.power if args.power is not None else 5000.0
+        ds_tag = args.ds_tag if args.ds_tag is not None else ""
 
     if args.generate:
-        print(f"generating datasets (flat-top m=6, P_tx = {args.power:.0f} W)")
-        for name, n_s, ranges, turb, seed in [
-            ("train", args.n_train, IN_DIST, True, 11),
-            ("test", args.n_test, IN_DIST, True, 22),
-            ("ood", args.n_ood, OOD, True, 33),
-            ("bloom_only", args.n_bloom, IN_DIST, False, 44),
-        ]:
-            print(f"  {name}: {n_s} samples")
-            b = generate(n_s, ranges, seed, setup, sg_order=6,
-                         turbulence=turb, power=args.power)
-            print(f"    -> {save(b, f'ds_{name}{args.ds_tag}')}")
+        print(f"generating datasets (flat-top m=6, P_tx = {power:.0f} W)")
+        for name, _n, ranges, turb, seed in SPLITS:
+            print(f"  {name}: {sizes[name]} samples")
+            b = generate(sizes[name], ranges, seed, setup, sg_order=6,
+                         turbulence=turb, power=power)
+            print(f"    -> {save(b, f'ds_{name}{ds_tag}')}")
 
     if args.train:
         print("\ntraining")
-        tr = load(f"ds_train{args.ds_tag}")
+        ensure_splits(setup, ("train",), power, ds_tag, sizes)
+        tr = load(f"ds_train{ds_tag}")
         out = train(setup, tr, epochs=args.epochs, batch_size=args.batch,
                     lambda_ceiling=args.lambda_ceiling,
                     lambda_peak=args.lambda_peak,
                     peak_margin=args.peak_margin, tag=args.tag,
-                    wfs_only=args.wfs_only, seed=args.seed)
+                    wfs_only=args.wfs_only, seed=args.seed,
+                    power=power, ds_tag=ds_tag)
         model, stats = out["model"], out["stats"]
-    elif args.evaluate:
-        ck = torch.load(DATA_DIR / f"controller_{args.tag}.pt",
-                        map_location=dev, weights_only=False)
-        model = ZernikeController(n_features=len(FEATURE_NAMES),
-                                  wfs_only=ck.get("wfs_only", False)).to(dev)
-        model.load_state_dict(ck["state_dict"])
-        stats = {k: np.asarray(v) for k, v in ck["stats"].items()}
-        out = {"history": []}
 
     if args.evaluate:
         # A 32-output MLP is launch-bound on a GPU, not compute-bound, so the
         # CPU number is the relevant one for a real control loop. Report both.
-        lat_gpu = measure_latency(model, dev)
         # Must mirror the trained model's input width: a wfs_only model has
         # 32 inputs, not 36, and load_state_dict rejects the mismatch.
         cpu_model = ZernikeController(
@@ -448,17 +549,36 @@ def main() -> None:
         cpu_model.load_state_dict({k: v.cpu()
                                    for k, v in model.state_dict().items()})
         lat_cpu = measure_latency(cpu_model, torch.device("cpu"))
+        if dev.type == "cuda":
+            lat_gpu = measure_latency(model, dev)
+        else:
+            # Without CUDA, `dev` IS the CPU: timing it again and filing the
+            # result under latency_gpu would report a second CPU number as a
+            # GPU measurement. Record its absence instead.
+            lat_gpu = None
+        best = lat_cpu if (lat_gpu is None
+                           or lat_cpu["mean_us"] <= lat_gpu["mean_us"]) \
+            else lat_gpu
         results = {"training_history": out["history"],
-                   "latency": lat_cpu if lat_cpu["mean_us"] < lat_gpu["mean_us"]
-                   else lat_gpu,
-                   "latency_gpu": lat_gpu, "latency_cpu": lat_cpu}
-        for split in ["test", "ood", "bloom_only"]:
+                   "replay": replay,
+                   "power_W": power, "ds_tag": ds_tag,
+                   "latency": best,
+                   "latency_gpu": lat_gpu if lat_gpu is not None
+                   else "unavailable (no CUDA device)",
+                   "latency_cpu": lat_cpu}
+
+        ensure_splits(setup, EVAL_SPLITS, power, ds_tag, sizes)
+        for split in EVAL_SPLITS:
             print(f"\nevaluating {split}")
-            b = load(f"ds_{split}{args.ds_tag}")
+            b = load(f"ds_{split}{ds_tag}")
             results[split] = evaluate(setup, b, model, stats, label=split)
 
         RESULTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        out_path = RESULTS_PATH.with_name(f"module2_results_{args.tag}.json")
+        # An evaluation-only replay must NOT overwrite the archived result:
+        # that file is the only record of the 40-epoch training history, and
+        # a replay would replace it with an empty list.
+        stem = "module2_replay" if replay else "module2_results"
+        out_path = RESULTS_PATH.with_name(f"{stem}_{args.tag}.json")
         out_path.write_text(json.dumps(results, indent=2, default=str))
         print(f"\nwrote {out_path}")
         _print_table(results)

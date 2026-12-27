@@ -23,11 +23,12 @@ import torch
 from sim.constants import Atmosphere
 from sim.grid import Grid
 from sim.metrics import ReceiverSpec, receiver_metrics, summarise
-from sim.propagation import BeamConfig, SimConfig, propagate, save_result
+from sim.propagation import (BeamConfig, SimConfig, _json_safe,
+                             propagate, save_result)
 
 from .baseline import (BEACON_WAVELENGTH, SlopeReconstructor,
                        beacon_reference, phase_conjugation_command)
-from .controller import ZernikeController
+from .controller import ZernikeController, ensure_splits, load_checkpoint
 from .dataset import (DATA_DIR, FEATURE_NAMES, TARGET_SPOT_W, TX_APERTURE,
                       TX_W0, load)
 from .physics_torch import TorchPropagator, TorchSetup
@@ -37,10 +38,12 @@ STRATEGIES = ["uncompensated", "ao_closed_loop", "learned"]
 
 
 def _sim_config(meta_cn2: float, cond: dict, grid_n: int, n_z: int,
-                n_screens: int, sg_order: int) -> SimConfig:
+                n_screens: int, sg_order: int, power: float) -> SimConfig:
     cfg = SimConfig(grid_n=grid_n, grid_size=1.2, n_z=n_z,
                     n_screens=n_screens, n_slices=64)
-    cfg.beam = BeamConfig(w0=TX_W0, sg_order=sg_order,
+    # `power` is passed explicitly. BeamConfig defaults to 5 kW, and leaving
+    # it out made a 3 kW model's exported case run the NumPy engine at 5 kW.
+    cfg.beam = BeamConfig(w0=TX_W0, sg_order=sg_order, power=power,
                           tx_aperture=TX_APERTURE,
                           target_spot_w=TARGET_SPOT_W)
     cfg.atmosphere = Atmosphere(
@@ -60,10 +63,17 @@ def choose_sample(split: str, tag: str) -> tuple[int, dict]:
     staying under the ceiling. If no sample satisfies all three, the best
     partial match is returned and the shortfall reported honestly.
     """
-    bundle = load(f"ds_{split}")
     setup = TorchSetup(grid_n=256, n_z=40)
     prop = TorchPropagator(setup)
     dev = prop.device
+
+    # Input width (wfs_only), transmit power and dataset suffix all come from
+    # the checkpoint. Previously this built a 36-input model regardless, which
+    # cannot load safe_wfs_only (32 inputs), and loaded the 5 kW dataset
+    # regardless, which evaluated safe_3kw_topk against the wrong power.
+    model, stats, meta = load_checkpoint(tag, dev)
+    ensure_splits(setup, (split,), meta["power_W"], meta["ds_tag"])
+    bundle = load(f"ds_{split}{meta['ds_tag']}")
 
     dm = DeformableMirror(256, 1.2, TX_APERTURE)
     basis = torch.from_numpy(dm.basis).to(torch.float32).to(dev)
@@ -73,13 +83,6 @@ def choose_sample(split: str, tag: str) -> tuple[int, dict]:
     reference = beacon_reference(beacon_prop, 256, prop.dx,
                                  bundle["screens"].shape[1],
                                  bundle["screen_steps"], dm, recon)
-
-    ck = torch.load(DATA_DIR / f"controller_{tag}.pt", map_location=dev,
-                    weights_only=False)
-    model = ZernikeController(n_features=len(FEATURE_NAMES)).to(dev)
-    model.load_state_dict(ck["state_dict"])
-    model.eval()
-    stats = {k: np.asarray(v) for k, v in ck["stats"].items()}
 
     feats, wfs = bundle["features"], bundle["wfs"]
     f_t = torch.from_numpy((feats - stats["feat_mean"]) / stats["feat_std"])\
@@ -139,6 +142,7 @@ def choose_sample(split: str, tag: str) -> tuple[int, dict]:
                                        "commands": cmds, "score": score}
 
     best["max_score"] = 6.0
+    best["meta"] = meta
     best["bundle"] = bundle
     best["dm"] = dm
     return best["index"], best
@@ -161,8 +165,14 @@ def export(split: str = "test", tag: str = "constrained",
     # Conditions for this sample
     feats = bundle["features"][idx]
     cond = dict(zip(FEATURE_NAMES, feats.tolist()))
+    meta = chosen["meta"]
     cfg = _sim_config(10.0 ** cond["log10_cn2"], cond, grid_n, n_z,
-                      bundle["screens"].shape[1], bundle["sg_order"])
+                      bundle["screens"].shape[1], bundle["sg_order"],
+                      meta["power_W"])
+    # The default model keeps the plain case_<split>_* names that README,
+    # make_figures.py and the Blender scene read. Any other tag gets its own
+    # prefix, so exporting e.g. safe_3kw_topk cannot overwrite those files.
+    prefix = f"case_{split}" if tag == "safe" else f"case_{split}_{tag}"
 
     # The stored screens are on the 256 grid the controller trained on.
     # Re-render them at the export resolution by Fourier zero-padding, which
@@ -181,7 +191,7 @@ def export(split: str = "test", tag: str = "constrained",
         correction = dm_big.phase(a)
         r = propagate(cfg, correction_phase=correction, record_slices=True,
                       external_screens=(screens, steps))
-        path = save_result(r, f"case_{split}_{name}")
+        path = save_result(r, f"{prefix}_{name}")
         out[name] = {"metrics": r["metrics"],
                      "diagnostics": r["diagnostics"],
                      "sidecar": str(path)}
@@ -196,10 +206,18 @@ def export(split: str = "test", tag: str = "constrained",
         "peak_ceiling_W_cm2": ReceiverSpec().peak_ceiling_w_cm2,
         "strategies": {k: v["metrics"] for k, v in out.items()},
         "selection_score": chosen["score"],
-        "arrays": {k: f"case_{split}_{k}" for k in STRATEGIES},
+        "arrays": {k: f"{prefix}_{k}" for k in STRATEGIES},
+        "model": {"wfs_only": meta["wfs_only"],
+                  "power_W": meta["power_W"], "ds_tag": meta["ds_tag"]},
+        "selection_note": ("Selected to illustrate a three-way contrast "
+                           "(highest score on the criteria in "
+                           "choose_sample). Illustrative, not typical: see "
+                           "docs/module2_results_<tag>.json for the "
+                           "distribution."),
     }
-    mpath = DATA_DIR / f"case_{split}_manifest.json"
-    mpath.write_text(json.dumps(manifest, indent=2, default=str))
+    mpath = DATA_DIR / f"{prefix}_manifest.json"
+    mpath.write_text(json.dumps(_json_safe(manifest), indent=2,
+                                default=str, allow_nan=False))
     print(f"\nwrote {mpath}")
     return manifest
 

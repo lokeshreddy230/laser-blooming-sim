@@ -51,9 +51,10 @@ effect), and scintillates into branch points over 2 km:
 
 **4 · The link cannot meet its own damage ceiling at 5 kW, and derating forces
 a trade.** Uncompensated, **48% of atmospheres breach 10 W/cm² before any
-control is applied**. Derating to 3 kW cuts that to **4%** — but the learned
-controller then spends the recovered margin, taking +32% delivered power at
-29% breach. **At 3 kW you can have compliance or the AI gain, not both.**
+control is applied**. In a reduced-power test at 3 kW that falls to **2/48**
+(1/48 with classical AO) — low, but not zero — and the learned controller
+spends the recovered margin, taking +33% delivered power at 14/48 breaches.
+**At 3 kW you can have a low breach rate or the AI gain, not both.**
 
 ---
 
@@ -61,10 +62,14 @@ controller then spends the recovered margin, taking +32% delivered power at
 
 ![receiver planes](figures/receiver_planes_test.png)
 
-Same atmosphere, three controllers. The learned controller is the **only one
-under the ceiling** (9.64 vs 11.02 and 11.37 W/cm²) *and* has the best
-uniformity — because it trades peak for fill, which is what the objective
-rewards and what the PV array needs.
+**A selected illustrative case**, not a typical one: test atmosphere #6 was
+picked automatically (`ai/export_case.py`) as the clearest three-way contrast
+in the test split. Same atmosphere, three controllers, replayed through the
+validated NumPy engine at N=512. Here the learned controller is the only one
+under the ceiling — peak **9.80** vs **12.89** uncompensated and **10.32** for
+closed-loop AO — and has the best uniformity (mismatch 0.816 vs 0.647 and
+0.768). Across all 48 test atmospheres it is *not* always under the ceiling:
+see the 43.8% breach rate below.
 
 ---
 
@@ -104,20 +109,33 @@ controller *safer*. On the held-out blooming-only split it is actually better
 (3036 W vs 2854 W). **The advantage does not come from data the baseline
 lacks.**
 
-### 3 kW — the compliant operating point
+### Most of that gain is a static beam shape, not live adaptation
 
-| split | strategy | η | delivered | breach |
+Freezing every network input at its training mean turns the controller into
+**one fixed command** applied to every atmosphere. For the WFS-only model that
+frozen command delivers **2485 W — more than the live controller's 2436 W**.
+What live adaptation buys is the hot tail: p95 peak **15.30 → 12.25 W/cm²**
+and breaches **26/48 → 20/48**. In short, a *learned static shape* buys the
+power and *live adaptation* buys tail safety. See the fixed-input diagnostic
+in [`docs/technical_brief.md`](docs/technical_brief.md) (breach differences of
+a few counts are within noise at n=48; the p95 reduction is the robust
+result).
+
+### 3 kW — a reduced-power test
+
+| split | strategy | η | delivered | breaches |
 |---|---|---|---|---|
-| test | uncompensated | 63.35% | 1236 W | **4.2%** |
-| test | AO closed-loop | 64.34% | 1256 W | **2.1%** |
-| test | learned | 71.32% | 1667 W | 29.2% |
-| bloom_only | AO closed-loop | 65.42% | 1390 W | **0%** |
-| bloom_only | **learned** | **70.40%** | **1887 W** | **0%** |
+| test | uncompensated | 63.35% | 1236 W | 2/48 |
+| test | AO closed-loop | 64.34% | 1256 W | **1/48** |
+| test | learned | 71.32% | 1667 W | 14/48 |
+| bloom_only | AO closed-loop | 65.42% | 1390 W | **0/16** |
+| bloom_only | **learned** | **70.40%** | **1887 W** | **0/16** |
 
-The one clean 0%-breach headline: **+35.8% over classical AO with zero ceiling
-violations** — in the turbulence-free regime. On the full test split the
-controller spends the derate margin instead: +33% power at 29% breach. **At
-3 kW you can have compliance or the AI gain, not both.**
+This is a reduced-power test, **not a compliance demonstration**: on the
+in-distribution test split every strategy still breaches at least once. The
+one clean zero-breach result is **+35.8% over classical AO with no ceiling
+violations** — in the turbulence-free regime only. On the full test split the
+controller spends the derate margin instead: +33% power at 14/48 breaches.
 
 ### Out of distribution, everything fails
 
@@ -242,6 +260,30 @@ sim/      physics, NumPy/SciPy only, no ML      ai/        PyTorch controller
 pip install -r requirements.txt
 ```
 
+### Quick replay — verify the AI results without retraining
+
+The trained weights are committed. On a fresh clone the datasets are not
+(they are gitignored), so `--evaluate` **regenerates any missing evaluation
+split automatically**, at the power and dataset suffix recorded in each
+checkpoint and with the same fixed seeds as the published runs. No flags
+beyond the tag are needed — the 3 kW model knows it is a 3 kW model.
+
+```bash
+python -m ai.controller --evaluate --tag safe            # 5 kW headline
+python -m ai.controller --evaluate --tag safe_wfs_only   # fair-input ablation
+python -m ai.controller --evaluate --tag safe_3kw_topk   # 3 kW test
+python -m ai.input_freeze_diagnostic                     # fixed vs live inputs
+```
+
+Each replay writes `docs/module2_replay_<tag>.json`. It never overwrites the
+archived `docs/module2_results_<tag>.json`, which is the only record of the
+40-epoch training history. Without a CUDA device the GPU latency is recorded
+as unavailable, not filled with a second CPU timing. Expect agreement to
+roughly the third significant figure: regenerated datasets use the same seeds,
+but cuDNN and float32 accumulation are not bit-reproducible.
+
+### Full pipeline
+
 ```bash
 # 1. Validation gates (~3 min) and the torch/NumPy cross-check
 python -m sim.validate
@@ -255,7 +297,7 @@ python -m ai.controller --generate --train --evaluate \
 python -m ai.controller --train --evaluate --wfs-only \
        --lambda-ceiling 300 --lambda-peak 60 --tag safe_wfs_only --seed 0
 
-# 3. 3 kW compliant operating point
+# 3. 3 kW reduced-power test
 python -m ai.controller --generate --train --evaluate --power 3000 \
        --ds-tag _3kw --lambda-ceiling 300 --lambda-peak 400 \
        --peak-margin 0.78 --tag safe_3kw_topk --seed 0

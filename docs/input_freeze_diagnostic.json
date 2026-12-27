@@ -1,0 +1,98 @@
+{
+  "split": "test",
+  "device": "cpu",
+  "models": {
+    "safe": {
+      "meta": {
+        "tag": "safe",
+        "wfs_only": false,
+        "power_W": 5000.0,
+        "ds_tag": ""
+      },
+      "arms": {
+        "uncompensated": {
+          "n": 48,
+          "delivered_W_mean": 2031.189193725586,
+          "eta_mean": 0.627690464258194,
+          "peak_mean": 10.639552553494772,
+          "peak_p95": 15.131408596038817,
+          "mismatch_mean": 0.6471835287908713,
+          "breaches": 23
+        },
+        "static": {
+          "n": 48,
+          "delivered_W_mean": 2421.518394470215,
+          "eta_mean": 0.6392950837810835,
+          "peak_mean": 10.310506065686544,
+          "peak_p95": 14.771750259399413,
+          "mismatch_mean": 0.7574193055431048,
+          "breaches": 22
+        },
+        "shape_plus_conj": {
+          "n": 48,
+          "delivered_W_mean": 2424.757064819336,
+          "eta_mean": 0.6403166142602762,
+          "peak_mean": 10.120201150576273,
+          "peak_p95": 14.4446870803833,
+          "mismatch_mean": 0.756742333372434,
+          "breaches": 18
+        },
+        "live": {
+          "n": 48,
+          "delivered_W_mean": 2469.0273056030273,
+          "eta_mean": 0.6298792498807112,
+          "peak_mean": 10.045075913270315,
+          "peak_p95": 12.525512647628783,
+          "mismatch_mean": 0.7799260653555393,
+          "breaches": 21
+        }
+      }
+    },
+    "safe_wfs_only": {
+      "meta": {
+        "tag": "safe_wfs_only",
+        "wfs_only": true,
+        "power_W": 5000.0,
+        "ds_tag": ""
+      },
+      "arms": {
+        "uncompensated": {
+          "n": 48,
+          "delivered_W_mean": 2031.189193725586,
+          "eta_mean": 0.627690464258194,
+          "peak_mean": 10.639552553494772,
+          "peak_p95": 15.131408596038817,
+          "mismatch_mean": 0.6471835287908713,
+          "breaches": 23
+        },
+        "static": {
+          "n": 48,
+          "delivered_W_mean": 2485.2662938435874,
+          "eta_mean": 0.6571593967576822,
+          "peak_mean": 10.947684476772944,
+          "peak_p95": 15.301942253112793,
+          "mismatch_mean": 0.756147546072801,
+          "breaches": 26
+        },
+        "shape_plus_conj": {
+          "n": 48,
+          "delivered_W_mean": 2487.871152242025,
+          "eta_mean": 0.658413790166378,
+          "peak_mean": 10.868423869212469,
+          "peak_p95": 15.627615785598755,
+          "mismatch_mean": 0.754952859133482,
+          "breaches": 26
+        },
+        "live": {
+          "n": 48,
+          "delivered_W_mean": 2436.238235473633,
+          "eta_mean": 0.6207222243150076,
+          "peak_mean": 9.897460560003916,
+          "peak_p95": 12.250277471542358,
+          "mismatch_mean": 0.7813858936230341,
+          "breaches": 20
+        }
+      }
+    }
+  }
+}

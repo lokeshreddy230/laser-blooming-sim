@@ -18,6 +18,12 @@ Shack-Hartmann sensor, 32-mode deformable mirror.
 > atmosphere. The fix improved the classical baseline and changed the learned
 > controller's result qualitatively (see §3). Datasets were regenerated and
 > all controllers retrained from scratch with fixed seeds.
+>
+> A second independent replay of that commit confirmed the fix, all gates and
+> the WFS-only result, and prompted the fixed-input diagnostic in §3 — which
+> shows that most of the learned controller's power gain comes from a
+> **static** learned beam shape rather than live adaptation. No retraining was
+> needed for that round; the checkpoints are unchanged.
 
 ---
 
@@ -34,8 +40,8 @@ compensation at these parameters would be solving the wrong problem.*
 
 **2. The link as specified cannot meet its own damage ceiling.** Uncompensated,
 **48% of test atmospheres breach 10 W/cm²** — before any control is applied. A
-power derate sweep (n=16) shows compliance is a power problem, not a control
-problem:
+power derate sweep (n=16, uncompensated) shows the breach rate is driven by
+power, not control:
 
 | P_tx | η | peak mean | peak p95 | breach rate | captured |
 |---|---|---|---|---|---|
@@ -44,7 +50,10 @@ problem:
 | 3.50 kW | 62.7% | 8.20 | 10.53 | 19% | 2195 W |
 | **3.00 kW** | 62.9% | 7.02 | 9.08 | **0%** | 1886 W |
 
-**Recommendation: derate to ~3 kW, or enlarge the array.**
+**Recommendation: derate toward ~3 kW, or enlarge the array.** Caution: the
+0% at 3 kW comes from 16 samples. The full 48-sample test at 3 kW (§3b) gives
+**2/48** uncompensated and **1/48** with classical AO — low, but not zero. A
+lower power or a larger array is needed for a guaranteed margin.
 
 **3. A flat-top transmit profile is the largest single lever, and it is
 passive.** Super-Gaussian order m=6 versus a Gaussian: efficiency 56.2% →
@@ -212,7 +221,63 @@ fewer inputs, less to overfit to.
 This is the single most important ablation in the study. **The learned
 controller's advantage does not come from being handed atmospheric state that
 the classical baseline lacks.** It comes from what it does with the same
-wavefront measurement.
+wavefront measurement — and the next diagnostic shows how little of that is
+actually "live".
+
+### Fixed-input vs changing-input diagnostic: where the gain comes from
+
+A learned controller can beat classical AO by learning **one good static
+correction** that helps on average, or by **adapting** to each atmosphere.
+Each saved controller was re-evaluated three ways on the same 48 test
+atmospheres, with no retraining (`python -m ai.input_freeze_diagnostic`, CPU):
+
+- **static** — every input frozen at its training mean, so the network emits
+  *one fixed command* for every atmosphere
+- **shape + conj** — live classical conjugation plus that frozen learned term
+- **live** — the controller as trained
+
+| WFS-only, test (n=48) | delivered | η | peak mean | peak p95 | mismatch | breaches |
+|---|---|---|---|---|---|---|
+| uncompensated | 2031 W | 62.77% | 10.64 | 15.13 | 0.647 | 23/48 |
+| static | **2485 W** | 65.72% | 10.95 | 15.30 | 0.756 | 26/48 |
+| shape + conj | 2488 W | 65.84% | 10.87 | 15.63 | 0.755 | 26/48 |
+| live | 2436 W | 62.07% | **9.90** | **12.25** | **0.781** | **20/48** |
+
+| full input, test (n=48) | delivered | η | peak mean | peak p95 | mismatch | breaches |
+|---|---|---|---|---|---|---|
+| uncompensated | 2031 W | 62.77% | 10.64 | 15.13 | 0.647 | 23/48 |
+| static | 2422 W | 63.93% | 10.31 | 14.77 | 0.757 | 22/48 |
+| shape + conj | 2425 W | 64.03% | 10.12 | 14.44 | 0.757 | **18/48** |
+| live | **2469 W** | 62.99% | **10.05** | **12.53** | **0.780** | 21/48 |
+
+**Static learned beam shaping drives the power-score gain.** A single frozen
+command recovers 89% of the live controller's gain over uncompensated for the
+full-input model (+391 of +438 W), and *more* than all of it for WFS-only
+(+454 W static vs +405 W live). The mismatch improvement (0.647 → 0.757) is
+almost entirely static. That is a beam-*design* improvement over the m=6
+flat-top, and in principle it needs no network at runtime — a fixed DM offset
+or phase plate would deliver it.
+
+**Live adaptation suppresses the hot tail.** Going from the frozen command to
+the live controller cuts the 95th-percentile peak from **15.30 → 12.25
+W/cm²** (WFS-only) and **14.77 → 12.53** (full input), and lowers mean peak in
+both. For WFS-only it also cuts breaches **26/48 → 20/48**, and costs ~49 W
+of delivered power to do so. Static shaping *on its own* is slightly less safe
+than doing nothing (26/48 vs 23/48).
+
+Two cautions. First, **breach counts at n=48 are noisy**: the binomial
+standard error is about ±3.4 counts, so differences of 3–6 are roughly 1–2σ.
+For the full-input model the counts are not even monotone — shape + conj has
+the fewest (18/48). The p95 reduction is the robust result: it is large and
+appears consistently in both models. Second, live classical conjugation adds
+essentially nothing on top of the static shape (+3 W), consistent with the
+~1% classical AO gain seen throughout.
+
+**What this changes about the headline.** The "+18.6% over AO" result is real,
+but most of it would survive with the network replaced by a constant. The
+honest decomposition is: *learned static shaping* buys the power; *live
+learned adaptation* buys tail safety. A fielded system could take the first
+half as a fixed optic and spend its runtime budget only on the second.
 
 ### Objective weighting is not a free parameter
 
@@ -246,16 +311,16 @@ runs at 6.6 kHz.
 
 ---
 
-## 3b. Compliant operating point (3 kW)
+## 3b. Reduced-power test (3 kW)
 
 Datasets regenerated and controller retrained at **P_tx = 3000 W** with the
 corrected beacon, `λ_area=300, λ_peak=400, peak_margin=0.78`, seed 0.
 
 | test (n=48) | η | delivered | peak mean | peak p95 | mismatch | breach |
 |---|---|---|---|---|---|---|
-| uncompensated | 63.35% | 1236 W | 6.47 | 9.56 | 0.651 | **4.2%** |
-| AO closed-loop | 64.34% | 1256 W | 6.22 | 9.11 | 0.650 | **2.1%** |
-| learned | **71.32%** | **1667 W** | 9.35 | 12.37 | **0.779** | 29.2% |
+| uncompensated | 63.35% | 1236 W | 6.47 | 9.56 | 0.651 | 4.2% (2/48) |
+| AO closed-loop | 64.34% | 1256 W | 6.22 | 9.11 | 0.650 | 2.1% (1/48) |
+| learned | **71.32%** | **1667 W** | 9.35 | 12.37 | **0.779** | 29.2% (14/48) |
 
 | bloom_only (n=16) | η | delivered | peak mean | mismatch | breach |
 |---|---|---|---|---|---|
@@ -271,11 +336,15 @@ corrected beacon, `λ_area=300, λ_peak=400, peak_margin=0.78`, seed 0.
 
 Latency for the 3 kW model: 147.8 µs CPU mean / 316.9 µs p99; 288.1 µs GPU.
 
-### What the 3 kW point shows — read this before quoting it
+### What the 3 kW test shows — read this before quoting it
 
-**Derating works, and it is the control-free fix.** Uncompensated breach falls
-from 48% at 5 kW to **4.2%** at 3 kW, and classical AO halves that again to
-**2.1%**. On the turbulence-free `bloom_only` split every strategy is at **0%
+This is a **reduced-power test, not a demonstration of compliance**: every
+in-distribution strategy still breaches the ceiling on at least one test
+atmosphere.
+
+**Derating helps a great deal, without any control.** Uncompensated breach
+falls from 48% at 5 kW to **4.2% (2/48)** at 3 kW, and classical AO lowers
+that to **2.1% (1/48)**. On the turbulence-free `bloom_only` split every strategy is at **0%
 breach**, and there the learned controller delivers **1887 W vs 1390 W** for
 classical AO — **+35.8% with no ceiling violations at all.** That is the one
 genuinely clean 0%-breach headline in this study, and it is restricted to the
@@ -283,7 +352,7 @@ no-turbulence regime.
 
 **On the full test split the learned controller spends the derate margin.** It
 buys +32.7% delivered power (1667 W vs 1256 W) by pushing peak from 6.2 to
-9.4 W/cm², taking breach from 2.1% to 29.2%. It is doing what it was asked to
+9.4 W/cm², taking breaches from **1/48 to 14/48**. It is doing what it was asked to
 — maximise delivered power subject to a penalty — and the headroom created by
 derating is the resource it spends.
 
@@ -305,10 +374,11 @@ necessarily raises irradiance; the controller raises the dim cells (mismatch
 0.651 → 0.779, which is what the objective rewards) and the hot tail rises
 with them.
 
-**Conclusion: at 3 kW you can have ceiling compliance or the AI gain, not
-both.** The compliant configuration is classical AO at 2.1% breach and
-~1256 W. If the learned controller's +33% is wanted at ≤4% breach, the fix is
-more receiver area or a lower power still — not a better loss function.
+**Conclusion: at 3 kW you can have a low breach rate or the AI gain, not
+both.** The safest configuration tested is classical AO at 1/48 breaches and
+~1256 W — still not zero. If the learned controller's +33% is wanted at a
+comparably low breach rate, the fix is more receiver area or a lower power
+still — not a better loss function.
 
 **OOD remains unviable at 3 kW**: 88–100% breach for every strategy.
 
@@ -377,7 +447,7 @@ python -m ai.controller --generate --train --evaluate \
 python -m ai.controller --train --evaluate --wfs-only \
        --lambda-ceiling 300 --lambda-peak 60 --tag safe_wfs_only --seed 0
 
-# 3 kW compliant operating point
+# 3 kW reduced-power test
 python -m ai.controller --generate --train --evaluate --power 3000 \
        --ds-tag _3kw --lambda-ceiling 300 --lambda-peak 400 \
        --peak-margin 0.78 --tag safe_3kw_topk --seed 0
@@ -388,8 +458,23 @@ blender --background --python blender/render_scene.py -- --split test
 ```
 
 The trained weights (`data/controller_safe*.pt`, ~340 KB each) **are
-committed**, so the AI results can be replayed with `--evaluate` alone, with
-no dataset regeneration or retraining. Generated `.npy` / `.npz` arrays are
+committed**, so the AI results can be replayed with `--evaluate` alone — no
+retraining. On a fresh clone the evaluation datasets are not present (they
+are gitignored); `--evaluate` regenerates any missing split automatically, at
+the power and dataset suffix recorded in the checkpoint, using the same fixed
+seeds as the published runs:
+
+```bash
+python -m ai.controller --evaluate --tag safe            # 5 kW
+python -m ai.controller --evaluate --tag safe_wfs_only   # fair-input ablation
+python -m ai.controller --evaluate --tag safe_3kw_topk   # 3 kW, no flags needed
+python -m ai.input_freeze_diagnostic                     # fixed vs live inputs
+```
+
+A replay writes `docs/module2_replay_<tag>.json` and never overwrites the
+archived `module2_results_<tag>.json`, which holds the 40-epoch training
+history. On a machine without CUDA, `latency_gpu` is recorded as unavailable
+rather than filled with a second CPU timing. Generated `.npy` / `.npz` arrays are
 not committed; their `.json` provenance sidecars are, so the exact
 configuration behind every figure is in the repository.
 

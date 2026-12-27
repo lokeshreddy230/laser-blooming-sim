@@ -50,8 +50,12 @@ class TorchPropagator:
 
     def __init__(self, setup: TorchSetup):
         self.s = setup
-        dev = torch.device(setup.device if torch.cuda.is_available()
-                           else "cpu")
+        # is_available() alone is not enough: with a CUDA driver installed but
+        # no device visible (CUDA_VISIBLE_DEVICES="", a container or CI runner
+        # with no GPU allocated) it returns True while device_count() is 0,
+        # and every later .to("cuda") / torch.load fails. Require a device.
+        has_gpu = torch.cuda.is_available() and torch.cuda.device_count() > 0
+        dev = torch.device(setup.device if has_gpu else "cpu")
         self.device = dev
         n = setup.grid_n
         self.dx = setup.grid_size / n

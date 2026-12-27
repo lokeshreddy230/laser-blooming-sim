@@ -124,7 +124,8 @@ def figure_receiver_planes(split: str = "test") -> Path | None:
         f"30 cm PV array (dashed), 10 W/cm$^2$ ceiling (cyan)\n"
         f"$C_n^2$={10 ** c['log10_cn2']:.2e} m$^{{-2/3}}$, "
         f"wind {c['wind_speed']:.1f} m/s, RH {c['relative_humidity'] * 100:.0f}%, "
-        f"T {c['temperature_k']:.1f} K",
+        f"T {c['temperature_k']:.1f} K   |   selected illustrative case "
+        f"(test #{man['sample_index']}), not typical",
         fontsize=10)
     fig.get_layout_engine().set(h_pad=0.10, hspace=0.06)
 
@@ -325,7 +326,8 @@ def figure_blender_annotated(split: str = "test") -> Path | None:
             f"$C_n^2$ = {10 ** c['log10_cn2']:.2e} m$^{{-2/3}}$     "
             f"wind = {c['wind_speed']:.1f} m/s (toward +x)     "
             f"RH = {c['relative_humidity'] * 100:.0f} %     "
-            f"T = {c['temperature_k']:.1f} K",
+            f"T = {c['temperature_k']:.1f} K     |     selected illustrative "
+            f"case (test #{man['sample_index']}), not typical",
             transform=ax.transAxes, va="top", ha="left",
             color="#cfd6e4", fontsize=10)
 
