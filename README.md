@@ -86,8 +86,10 @@ see the 43.8% breach rate below.
 | **learned** | 62.99% | **2469 W** | **10.04** | **12.53** | **0.780** | **43.8%** |
 
 **+18.6% delivered power over a deliberately strong classical baseline**, at a
-lower mean peak, a much lower 95th percentile, and a lower breach rate than
-either baseline. Note the learned controller has *worse* raw coupling
+lower mean peak and a much lower 95th percentile. The breach counts differ by
+only one or two samples and are not a ranking: rescoring at a finer grid
+reverses their order, while the p95 gap holds (see the grid-sensitivity note
+in the brief). Note the learned controller has *worse* raw coupling
 efficiency — it is not collecting more light, it is spreading what it collects
 far more evenly (mismatch 0.780 vs 0.646), which is what a series-stringed PV
 array is limited by.
@@ -104,8 +106,8 @@ real system would have to estimate. A second controller was trained on **the
 | learned, full input | 62.99% | 2469 W | 12.53 | 0.780 | 43.8% |
 | **learned, WFS-only** | 62.07% | **2436 W** | **12.25** | **0.781** | **41.7%** |
 
-Removing the privileged inputs costs **1.3%** of delivered power and makes the
-controller *safer*. On the held-out blooming-only split it is actually better
+Removing the privileged inputs costs **1.3%** of delivered power and keeps the
+same tail suppression. On the held-out blooming-only split it is actually better
 (3036 W vs 2854 W). **The advantage does not come from data the baseline
 lacks.**
 

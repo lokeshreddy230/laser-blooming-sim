@@ -46,3 +46,10 @@ Thumbs.db
 
 # Blender
 *.blend1
+
+# Local replay outputs. A replay re-evaluates committed weights to check the
+# published numbers; its output is a verification artefact, not a result, and
+# must not displace the archived docs/module2_results_*.json or
+# docs/input_freeze_diagnostic.json.
+docs/module2_replay_*.json
+docs/input_freeze_diagnostic_replay.json

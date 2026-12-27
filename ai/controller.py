@@ -41,6 +41,7 @@ from sim.grid import Grid
 from .baseline import (BEACON_WAVELENGTH, SlopeReconstructor,
                        beacon_reference, phase_conjugation_command)
 from .dataset import (DATA_DIR, FEATURE_NAMES, IN_DIST, OOD, TX_APERTURE,
+                      verify,
                       generate, load, save, feature_stats)
 from .physics_torch import TorchPropagator, TorchSetup
 from .zernike import (DeformableMirror, N_MODES_DEFAULT,
@@ -215,9 +216,27 @@ def ensure_splits(setup: TorchSetup, names, power: float, ds_tag: str,
     for name, n_default, ranges, turb, seed in SPLITS:
         if name not in names:
             continue
-        if (DATA_DIR / f"ds_{name}{ds_tag}.npz").exists():
-            continue
         n_s = sizes.get(name, n_default)
+        fname = f"ds_{name}{ds_tag}"
+        if (DATA_DIR / f"{fname}.npz").exists():
+            # A cached file is only reusable if it was built for THIS power,
+            # size and seed. The filename carries just the ds_tag suffix, so
+            # e.g. `--power 4000` without a new --ds-tag would otherwise pick
+            # up the 5 kW file and report 5 kW numbers as 4 kW ones.
+            bad, unknown = verify(load(fname), power, n_s, seed)
+            if bad:
+                raise SystemExit(
+                    f"cached {fname}.npz does not match this run: "
+                    f"{'; '.join(bad)}.\n"
+                    f"  Refusing to reuse it, and not overwriting it in case "
+                    f"another run depends on it. Use a distinct --ds-tag, "
+                    f"delete the file to regenerate it, or match the "
+                    f"original --power / --n-{name.replace('_', '-')}.")
+            if unknown:
+                print(f"  note: {fname}.npz predates {', '.join(unknown)} "
+                      f"metadata; power and size verified, "
+                      f"{', '.join(unknown)} not")
+            continue
         print(f"  ds_{name}{ds_tag}.npz missing -> generating {n_s} samples "
               f"at {power:.0f} W (seed {seed})")
         b = generate(n_s, ranges, seed, setup, sg_order=6, turbulence=turb,

@@ -204,6 +204,9 @@ def generate(n_samples: int, ranges: SamplingRanges, seed: int,
                                       dtype=np.float32),
         "p_tx": float(p_tx),
         "power_W": float(power),
+        "n_samples": int(n_samples),
+        "seed": int(seed),
+        "turbulence": bool(turbulence),
         "sg_order": sg_order,
         "meta": meta,
         "u0_clean": u0_clean,
@@ -233,12 +236,24 @@ def save(bundle: dict, name: str, directory: Path = DATA_DIR) -> Path:
         p_tx=np.asarray([bundle["p_tx"]]),
         sg_order=np.asarray([bundle["sg_order"]]),
         u0_clean=bundle["u0_clean"],
+        # Provenance needed to decide whether a cached file can be reused.
+        # Without it, a file generated at one power is silently reused at
+        # another, because the filename only carries the ds_tag suffix.
+        power_W=np.asarray([bundle["power_W"]]),
+        n_samples=np.asarray([bundle["n_samples"]]),
+        seed=np.asarray([bundle["seed"]]),
+        turbulence=np.asarray([bundle["turbulence"]]),
     )
     return path
 
 
 def load(name: str, directory: Path = DATA_DIR) -> dict:
     d = np.load(directory / f"{name}.npz")
+    files = set(d.files)
+
+    def opt(key, cast):
+        return cast(d[key][0]) if key in files else None
+
     return {
         "features": d["features"], "wfs": d["wfs"], "screens": d["screens"],
         "screen_steps": d["screen_steps"].tolist(),
@@ -246,4 +261,36 @@ def load(name: str, directory: Path = DATA_DIR) -> dict:
         "extinction_half": d["extinction_half"],
         "p_tx": float(d["p_tx"][0]), "sg_order": int(d["sg_order"][0]),
         "u0_clean": d["u0_clean"],
+        # None means the file predates provenance metadata.
+        "power_W": opt("power_W", float),
+        "n_samples": int(d["features"].shape[0]),
+        "seed": opt("seed", int),
+        "turbulence": opt("turbulence", bool),
     }
+
+
+def verify(bundle: dict, power: float, n_samples: int | None = None,
+           seed: int | None = None) -> tuple[list[str], list[str]]:
+    """Check a loaded dataset against what the caller needs.
+
+    Returns (mismatches, unverifiable). A mismatch means the file must not be
+    used. "Unverifiable" lists fields an older file simply does not record.
+
+    Power is checked against the recorded request when present, otherwise
+    against the measured transmit power p_tx (which equals the request to
+    floating-point precision, since the field is normalised to it). Sample
+    count is read from the arrays themselves, so it is always checkable.
+    """
+    bad, unknown = [], []
+    recorded = bundle.get("power_W")
+    have = recorded if recorded is not None else bundle["p_tx"]
+    if abs(have - power) > 1e-6 * max(1.0, power):
+        bad.append(f"power {have:.1f} W != requested {power:.1f} W")
+    if n_samples is not None and bundle["n_samples"] != n_samples:
+        bad.append(f"n_samples {bundle['n_samples']} != requested {n_samples}")
+    if seed is not None:
+        if bundle.get("seed") is None:
+            unknown.append("seed")
+        elif bundle["seed"] != seed:
+            bad.append(f"seed {bundle['seed']} != expected {seed}")
+    return bad, unknown

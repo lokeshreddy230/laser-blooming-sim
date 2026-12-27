@@ -96,6 +96,36 @@ Seven gates. Run `python -m sim.validate`.
 | **Return beacon layer order** | `[7,6,5,4,3,2,1,0]` | must be reversed |
 | Torch propagator vs NumPy engine | 0.0022 % | < 1 % |
 
+### Peak irradiance is more grid-sensitive than coupling efficiency
+
+The convergence gate shows coupling efficiency stable to <0.02% between N=512
+and N=1024 — an aperture-integrated quantity. The damage-ceiling metric is a
+**single-pixel peak**, set by one turbulent speckle, and it is much more
+sensitive to sampling. The controller benchmark runs at N=256; rescoring the
+same 48 test atmospheres at N=512 (n_z fixed, screens Fourier-upsampled so no
+new turbulence content is added; `python -m ai.grid_peak_sensitivity`):
+
+| strategy | \|Δpeak\| median | p90 | max | \|Δη\| max | breaches 256 | breaches 512 | flips |
+|---|---|---|---|---|---|---|---|
+| uncompensated | 0.06 | 0.30 | 0.44 | 0.07 pt | 23/48 | 22/48 | 1 |
+| AO closed-loop | 0.12 | 0.39 | 0.70 | 0.06 pt | 22/48 | 24/48 | 2 |
+| learned | 0.13 | 0.33 | 0.55 | 0.07 pt | 21/48 | 24/48 | 3 |
+
+(Δpeak in W/cm².) Coupling efficiency barely moves, but individual speckle
+peaks shift by typically 0.1 and up to 0.7 W/cm², with a slight upward bias at
+the finer grid as sharper speckle is resolved. Peaks that sit within a few
+tenths of 10 W/cm² change classification: **1–3 borderline samples per
+strategy out of 48**. Every flip in the table is within 0.4 W/cm² of the
+ceiling.
+
+**Consequence:** breach counts that differ between strategies by one or two
+samples carry no ranking information — at N=512 the 5 kW test order reverses
+from learned < AO < uncompensated to uncompensated < AO = learned. The tail
+statistics are robust: p95 is 12.53 → 12.85 (learned) vs 15.47 → 15.70 (AO)
+W/cm², a gap of 2.94 → 2.85, and mean peak keeps its order. Read every breach
+comparison in this document in that light, including the 1/48 vs 2/48
+difference at 3 kW.
+
 ### Bugs caught, and how
 
 **By the gates, during development:**
@@ -155,8 +185,12 @@ sensing and no loop delay — **stronger than a real system**. Fixed seed 0.
 | AO closed-loop | **64.39%** | 2083 ± 239 W | 10.47 | 15.47 | 0.646 | 45.8% |
 | **learned** | 62.99% | **2469 ± 374 W** | **10.04** | **12.53** | **0.780** | **43.8%** |
 
-**+18.6% delivered power over closed-loop AO, at a lower mean peak, a much
-lower 95th-percentile peak, and a lower breach rate than either baseline.**
+**+18.6% delivered power over closed-loop AO, at a lower mean peak and a much
+lower 95th-percentile peak.** The breach counts (21/48 learned, 22/48 AO,
+23/48 uncompensated) are *not* evidence of a safety ranking: they differ by
+one or two samples, which is inside both the binomial noise and the
+grid-resolution sensitivity measured in §2 — at N=512 the order reverses. The
+p95 reduction (12.53 vs 15.47 W/cm²) survives that check.
 Note the learned controller has *worse* raw coupling efficiency (62.99% vs
 64.39%): it is not collecting more light, it is distributing what it collects
 far more evenly (mismatch 0.780 vs 0.646). For a series-stringed PV array that
@@ -164,7 +198,9 @@ is the quantity that matters.
 
 This is a cleaner result than the pre-bugfix version reported, where the
 learned controller showed higher η but a *worse* breach rate (54%) than doing
-nothing. With a correct return beacon it is better on every safety measure.
+nothing. With a correct return beacon its tail behaviour is clearly better
+than either baseline; its breach count is statistically indistinguishable
+from theirs.
 
 ### bloom_only (n = 16, held out — turbulence never switched off in training)
 
@@ -214,7 +250,8 @@ what the AO loop sees. Same datasets, same seed, same objective.
 | **learned, WFS-only** | **67.89%** | **3036 W** | 6.19 | **0.894** | **0%** |
 
 **Removing the privileged inputs costs 1.3% of delivered power (2469 → 2436
-W) and makes the controller marginally safer (43.8% → 41.7% breach).** On the
+W) with no loss of tail suppression (p95 12.25 vs 12.53 W/cm²); the breach
+count moves by one sample (21 → 20 of 48), which is within noise.** On the
 held-out blooming-only split it is actually *better* (3036 W vs 2854 W) —
 fewer inputs, less to overfit to.
 
@@ -410,6 +447,12 @@ conduction, buoyancy, the full Navier–Stokes response including the acoustic
 transient, kinetic cooling, aerosol heating, and turbulent mixing of the
 thermal wake.
 
+**Breach counts are borderline-sensitive.** The ceiling test is a threshold
+on a single-pixel peak. Grid resolution alone moves 1–3 of 48 samples across
+it (§2), so the benchmark's breach rates carry roughly ±2 samples of sampling
+uncertainty on top of binomial noise. Coupling efficiency, delivered power and
+p95 peak are not affected at a level that changes any conclusion.
+
 **Separate model per operating point.** Transmit power is not a network input;
 the 5 kW and 3 kW controllers are trained independently.
 
@@ -469,6 +512,7 @@ python -m ai.controller --evaluate --tag safe            # 5 kW
 python -m ai.controller --evaluate --tag safe_wfs_only   # fair-input ablation
 python -m ai.controller --evaluate --tag safe_3kw_topk   # 3 kW, no flags needed
 python -m ai.input_freeze_diagnostic                     # fixed vs live inputs
+python -m ai.grid_peak_sensitivity                       # 256 vs 512 peak shifts
 ```
 
 A replay writes `docs/module2_replay_<tag>.json` and never overwrites the

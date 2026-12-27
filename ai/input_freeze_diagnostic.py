@@ -25,6 +25,13 @@ Evaluation only, no training. Runs on CPU by default:
 
     python -m ai.input_freeze_diagnostic                 # safe and safe_wfs_only
     python -m ai.input_freeze_diagnostic --device cuda
+
+On a fresh clone the datasets are absent (gitignored); any missing split is
+regenerated at the power and suffix recorded in each checkpoint, with the
+published seeds. A normal run writes docs/input_freeze_diagnostic_replay.json
+and never touches the committed docs/input_freeze_diagnostic.json, which backs
+the numbers in the technical brief. Pass --write-archive to replace that file
+deliberately.
 """
 
 from __future__ import annotations
@@ -36,14 +43,15 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .controller import load_checkpoint, run_batch
+from .controller import ensure_splits, load_checkpoint, run_batch
 from .dataset import TX_APERTURE, load
 from .physics_torch import TorchPropagator, TorchSetup
 from .zernike import DeformableMirror
 
 CEILING = 10.0
-OUT = Path(__file__).resolve().parent.parent / "docs" / \
-    "input_freeze_diagnostic.json"
+DOCS = Path(__file__).resolve().parent.parent / "docs"
+ARCHIVE = DOCS / "input_freeze_diagnostic.json"          # backs the brief
+REPLAY = DOCS / "input_freeze_diagnostic_replay.json"    # default output
 
 
 def commands(model, stats, bundle, device) -> dict[str, np.ndarray]:
@@ -113,6 +121,9 @@ def main() -> None:
     ap.add_argument("--tags", nargs="+", default=["safe", "safe_wfs_only"])
     ap.add_argument("--split", default="test")
     ap.add_argument("--device", default="cpu")
+    ap.add_argument("--write-archive", action="store_true",
+                    help="overwrite the committed docs/input_freeze_"
+                         "diagnostic.json instead of writing the replay file")
     args = ap.parse_args()
 
     setup = TorchSetup(grid_n=256, n_z=40, device=args.device)
@@ -124,6 +135,7 @@ def main() -> None:
     results = {"split": args.split, "device": str(dev), "models": {}}
     for tag in args.tags:
         model, stats, meta = load_checkpoint(tag, dev)
+        ensure_splits(setup, (args.split,), meta["power_W"], meta["ds_tag"])
         bundle = load(f"ds_{args.split}{meta['ds_tag']}")
         cmds = commands(model, stats, bundle, dev)
         rows = {arm: score(prop, basis, bundle, c, dev)
@@ -140,8 +152,10 @@ def main() -> None:
                   f"{r['peak_p95']:7.2f} {r['mismatch_mean']:7.3f} "
                   f"{r['breaches']:>4d}/{r['n']}")
 
-    OUT.write_text(json.dumps(results, indent=2))
-    print(f"\nwrote {OUT}")
+    out = ARCHIVE if args.write_archive else REPLAY
+    results["archive"] = bool(args.write_archive)
+    out.write_text(json.dumps(results, indent=2))
+    print(f"\nwrote {out}")
 
 
 if __name__ == "__main__":
