@@ -30,8 +30,8 @@ On a fresh clone the datasets are absent (gitignored); any missing split is
 regenerated at the power and suffix recorded in each checkpoint, with the
 published seeds. A normal run writes docs/input_freeze_diagnostic_replay.json
 and never touches the committed docs/input_freeze_diagnostic.json, which backs
-the numbers in the technical brief. Pass --write-archive to replace that file
-deliberately.
+the numbers in the technical brief. Pass --overwrite-archive to replace that file
+deliberately (--write-archive is accepted as an alias).
 """
 
 from __future__ import annotations
@@ -121,7 +121,10 @@ def main() -> None:
     ap.add_argument("--tags", nargs="+", default=["safe", "safe_wfs_only"])
     ap.add_argument("--split", default="test")
     ap.add_argument("--device", default="cpu")
-    ap.add_argument("--write-archive", action="store_true",
+    # --overwrite-archive matches ai/grid_peak_sensitivity.py; --write-archive
+    # is kept as an alias so earlier instructions still work.
+    ap.add_argument("--overwrite-archive", "--write-archive",
+                    dest="write_archive", action="store_true",
                     help="overwrite the committed docs/input_freeze_"
                          "diagnostic.json instead of writing the replay file")
     args = ap.parse_args()

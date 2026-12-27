@@ -53,3 +53,4 @@ Thumbs.db
 # docs/input_freeze_diagnostic.json.
 docs/module2_replay_*.json
 docs/input_freeze_diagnostic_replay.json
+docs/grid_peak_sensitivity_replay.json

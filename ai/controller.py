@@ -223,7 +223,7 @@ def ensure_splits(setup: TorchSetup, names, power: float, ds_tag: str,
             # size and seed. The filename carries just the ds_tag suffix, so
             # e.g. `--power 4000` without a new --ds-tag would otherwise pick
             # up the 5 kW file and report 5 kW numbers as 4 kW ones.
-            bad, unknown = verify(load(fname), power, n_s, seed)
+            bad, warnings = verify(load(fname), power, n_s, seed, turb)
             if bad:
                 raise SystemExit(
                     f"cached {fname}.npz does not match this run: "
@@ -232,10 +232,8 @@ def ensure_splits(setup: TorchSetup, names, power: float, ds_tag: str,
                     f"another run depends on it. Use a distinct --ds-tag, "
                     f"delete the file to regenerate it, or match the "
                     f"original --power / --n-{name.replace('_', '-')}.")
-            if unknown:
-                print(f"  note: {fname}.npz predates {', '.join(unknown)} "
-                      f"metadata; power and size verified, "
-                      f"{', '.join(unknown)} not")
+            for w in warnings:
+                print(f"  WARNING: {fname}.npz: {w}")
             continue
         print(f"  ds_{name}{ds_tag}.npz missing -> generating {n_s} samples "
               f"at {power:.0f} W (seed {seed})")

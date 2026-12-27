@@ -13,12 +13,19 @@ the original lacked. Any shift is therefore a sampling effect, not a different
 atmosphere. Commands (Zernike coefficients) are grid-independent; the AO
 closed-loop command is computed once at N=256, as in the benchmark.
 
-    python -m ai.grid_peak_sensitivity            # writes docs/grid_peak_sensitivity.json
+    python -m ai.grid_peak_sensitivity            # writes the replay file
+    python -m ai.grid_peak_sensitivity --overwrite-archive
+
+A normal run writes docs/grid_peak_sensitivity_replay.json (gitignored) and
+never touches the committed docs/grid_peak_sensitivity.json, which backs the
+grid-sensitivity table in the technical brief. --overwrite-archive replaces
+that file deliberately.
 """
 
 from __future__ import annotations
 
 import json
+import argparse
 from pathlib import Path
 
 import numpy as np
@@ -35,8 +42,9 @@ from .physics_torch import TorchPropagator, TorchSetup
 from .zernike import DeformableMirror
 
 CEILING = 10.0
-OUT = Path(__file__).resolve().parent.parent / "docs" / \
-    "grid_peak_sensitivity.json"
+DOCS = Path(__file__).resolve().parent.parent / "docs"
+ARCHIVE = DOCS / "grid_peak_sensitivity.json"          # backs the brief
+REPLAY = DOCS / "grid_peak_sensitivity_replay.json"    # default output
 
 
 def commands(tag: str, split: str) -> tuple[dict, dict, dict]:
@@ -115,6 +123,12 @@ def score_at(grid_n: int, cmds: dict, b: dict, power: float,
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--overwrite-archive", action="store_true",
+                    help="replace the committed docs/grid_peak_sensitivity."
+                         "json instead of writing the replay file")
+    args = ap.parse_args()
+
     cmds, b, meta = commands("safe", "test")
     lo = score_at(256, cmds, b, meta["power_W"])
     hi = score_at(512, cmds, b, meta["power_W"])
@@ -162,8 +176,10 @@ def main() -> None:
     for key, r in report["strategies"].items():
         print(f"{key:16s} {r['peak_mean_256']:13.2f} {r['peak_mean_512']:7.2f} "
               f"{r['peak_p95_256']:8.2f} {r['peak_p95_512']:7.2f}")
-    OUT.write_text(json.dumps(report, indent=2))
-    print(f"\nwrote {OUT}")
+    out = ARCHIVE if args.overwrite_archive else REPLAY
+    report["archive"] = bool(args.overwrite_archive)
+    out.write_text(json.dumps(report, indent=2))
+    print(f"\nwrote {out}")
 
 
 if __name__ == "__main__":

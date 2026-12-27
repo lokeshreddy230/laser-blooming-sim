@@ -517,8 +517,18 @@ python -m ai.grid_peak_sensitivity                       # 256 vs 512 peak shift
 
 A replay writes `docs/module2_replay_<tag>.json` and never overwrites the
 archived `module2_results_<tag>.json`, which holds the 40-epoch training
-history. On a machine without CUDA, `latency_gpu` is recorded as unavailable
-rather than filled with a second CPU timing. Generated `.npy` / `.npz` arrays are
+history. The two diagnostics behave the same way: `ai.input_freeze_diagnostic`
+and `ai.grid_peak_sensitivity` write `*_replay.json` (gitignored) and only
+replace their committed archive JSON when given `--overwrite-archive`. On a
+machine without CUDA, `latency_gpu` is recorded as unavailable rather than
+filled with a second CPU timing.
+
+Cached datasets are checked before reuse: the stored power label and the
+measured transmit power must both match the request, and the sample count,
+seed and turbulence flag must match the split definition. A mismatch is
+rejected rather than silently regenerated over. Files that predate a field
+are accepted with an explicit warning; a missing turbulence flag is inferred
+from the phase screens, which are exact zeros when turbulence is off. Generated `.npy` / `.npz` arrays are
 not committed; their `.json` provenance sidecars are, so the exact
 configuration behind every figure is in the repository.
 

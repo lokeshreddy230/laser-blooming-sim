@@ -65,11 +65,19 @@ spends the recovered margin, taking +33% delivered power at 14/48 breaches.
 **A selected illustrative case**, not a typical one: test atmosphere #6 was
 picked automatically (`ai/export_case.py`) as the clearest three-way contrast
 in the test split. Same atmosphere, three controllers, replayed through the
-validated NumPy engine at N=512. Here the learned controller is the only one
-under the ceiling — peak **9.80** vs **12.89** uncompensated and **10.32** for
-closed-loop AO — and has the best uniformity (mismatch 0.816 vs 0.647 and
-0.768). Across all 48 test atmospheres it is *not* always under the ceiling:
-see the 43.8% breach rate below.
+validated NumPy engine on a **512×512 grid with 100 propagation steps** (the
+benchmark tables below use 256×256 and 40 steps). Here the learned controller
+is the only one under the ceiling — peak **9.80** vs **12.89** uncompensated
+and **10.32** for closed-loop AO — and has the best uniformity (mismatch 0.816
+vs 0.647 and 0.768).
+
+That 9.80 is a **borderline** peak, 0.2 W/cm² under the ceiling, and its
+classification depends on discretisation: the same command on the same
+atmosphere peaks at 9.89 on the benchmark grid and at **10.02 — a breach** on
+512×512 with 40 steps. It is one of the borderline flips documented in the
+brief's grid-sensitivity note. Across all 48 test atmospheres the learned
+controller is *not* always under the ceiling either: see the breach counts
+below, which carry the same caveat.
 
 ---
 

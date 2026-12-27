@@ -270,27 +270,55 @@ def load(name: str, directory: Path = DATA_DIR) -> dict:
 
 
 def verify(bundle: dict, power: float, n_samples: int | None = None,
-           seed: int | None = None) -> tuple[list[str], list[str]]:
+           seed: int | None = None,
+           turbulence: bool | None = None) -> tuple[list[str], list[str]]:
     """Check a loaded dataset against what the caller needs.
 
-    Returns (mismatches, unverifiable). A mismatch means the file must not be
-    used. "Unverifiable" lists fields an older file simply does not record.
+    Returns (mismatches, warnings). Any mismatch means the file must not be
+    used. Warnings name metadata an older file does not record, and say how
+    (or whether) the property was checked instead.
 
-    Power is checked against the recorded request when present, otherwise
-    against the measured transmit power p_tx (which equals the request to
-    floating-point precision, since the field is normalised to it). Sample
-    count is read from the arrays themselves, so it is always checkable.
+    Power: the stored label (power_W) and the measured transmit power p_tx
+    must BOTH agree with the request. They normally coincide, since the field
+    is normalised to the requested power; a file where they disagree has been
+    relabelled or corrupted, and neither number can be trusted.
+
+    Turbulence: test/ood need True, bloom_only needs False. If the flag is not
+    recorded it is inferred from the screens, which are stored as exact zeros
+    when turbulence is off -- so the property is still verified, not assumed.
     """
-    bad, unknown = [], []
-    recorded = bundle.get("power_W")
-    have = recorded if recorded is not None else bundle["p_tx"]
-    if abs(have - power) > 1e-6 * max(1.0, power):
-        bad.append(f"power {have:.1f} W != requested {power:.1f} W")
+    bad, warn = [], []
+    tol = 1e-6 * max(1.0, power)
+
+    p_tx = bundle["p_tx"]
+    if abs(p_tx - power) > tol:
+        bad.append(f"measured p_tx {p_tx:.3f} W != requested {power:.1f} W")
+    label = bundle.get("power_W")
+    if label is None:
+        warn.append("no power_W label (legacy file); power verified from "
+                    "measured p_tx only")
+    else:
+        if abs(label - power) > tol:
+            bad.append(f"power label {label:.1f} W != requested {power:.1f} W")
+        if abs(label - p_tx) > tol:
+            bad.append(f"power label {label:.1f} W disagrees with measured "
+                       f"p_tx {p_tx:.3f} W")
+
     if n_samples is not None and bundle["n_samples"] != n_samples:
         bad.append(f"n_samples {bundle['n_samples']} != requested {n_samples}")
+
     if seed is not None:
         if bundle.get("seed") is None:
-            unknown.append("seed")
+            warn.append("no seed recorded (legacy file); seed NOT verified")
         elif bundle["seed"] != seed:
             bad.append(f"seed {bundle['seed']} != expected {seed}")
-    return bad, unknown
+
+    if turbulence is not None:
+        flag = bundle.get("turbulence")
+        if flag is None:
+            flag = bool(np.any(bundle["screens"] != 0))
+            warn.append(f"no turbulence flag recorded (legacy file); inferred "
+                        f"{flag} from the phase screens")
+        if flag != turbulence:
+            bad.append(f"turbulence {flag} != split requires {turbulence}")
+    return bad, warn
