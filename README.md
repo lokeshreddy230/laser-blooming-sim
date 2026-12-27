@@ -3,7 +3,7 @@
 ### Atmospheric compensation for ground-to-UAV optical power beaming at 2 km
 
 ![status](https://img.shields.io/badge/maturity-TRL%202--3-blue)
-![physics](https://img.shields.io/badge/validation-6%2F6%20gates%20pass-brightgreen)
+![physics](https://img.shields.io/badge/validation-7%2F7%20gates%20pass-brightgreen)
 ![engine](https://img.shields.io/badge/engine-split--step%20Fourier-lightgrey)
 ![ml](https://img.shields.io/badge/PyTorch-differentiable%20physics-ee4c2c)
 ![license](https://img.shields.io/badge/license-MIT-green)
@@ -44,8 +44,8 @@ effect), and scintillates into branch points over 2 km:
 
 | beacon w₀ | 5 mm | 20 mm | 50 mm | **90 mm** | 150 mm |
 |---|---|---|---|---|---|
-| correlation with true aberration | −0.09 | −0.08 | 0.07 | **0.94** | 0.92 |
-| regression slope | −0.08 | −0.02 | 0.00 | **0.94** | 1.85 |
+| correlation with true aberration | 0.30 | −0.15 | 0.07 | **0.94** | 0.93 |
+| regression slope | 1.06 | 0.00 | 0.01 | **0.89** | 1.82 |
 
 **Classical phase conjugation is worthless below ~90 mm beacon waist.**
 
@@ -76,39 +76,68 @@ rewards and what the PV array needs.
 
 | strategy | η | delivered | peak mean | peak p95 | mismatch | breach |
 |---|---|---|---|---|---|---|
-| uncompensated | 62.77% | 2031 W | 10.64 | 15.13 | 0.647 | 48% |
-| AO closed-loop | 64.30% | 2067 W | 10.64 | 16.18 | 0.642 | 48% |
-| **learned** | **64.83%** | **2498 W** | 10.66 | **13.64** | **0.768** | 54% |
+| uncompensated | 62.77% | 2031 W | 10.64 | 15.13 | 0.647 | 47.9% |
+| AO closed-loop | **64.39%** | 2083 W | 10.47 | 15.47 | 0.646 | 45.8% |
+| **learned** | 62.99% | **2469 W** | **10.04** | **12.53** | **0.780** | **43.8%** |
 
-**+21% over a deliberately strong classical baseline**, at the same mean peak
-and a *lower* 95th percentile. The gain comes from uniformity, not from
-concentrating power.
+**+18.6% delivered power over a deliberately strong classical baseline**, at a
+lower mean peak, a much lower 95th percentile, and a lower breach rate than
+either baseline. Note the learned controller has *worse* raw coupling
+efficiency — it is not collecting more light, it is spreading what it collects
+far more evenly (mismatch 0.780 vs 0.646), which is what a series-stringed PV
+array is limited by.
+
+### Fair-input ablation — the AI gets no privileged data
+
+The headline controller is fed four ground-truth atmospheric scalars that a
+real system would have to estimate. A second controller was trained on **the
+32 wavefront-sensor modes alone**, exactly what classical AO sees:
+
+| test (n=48) | η | delivered | peak p95 | mismatch | breach |
+|---|---|---|---|---|---|
+| AO closed-loop | 64.39% | 2083 W | 15.47 | 0.646 | 45.8% |
+| learned, full input | 62.99% | 2469 W | 12.53 | 0.780 | 43.8% |
+| **learned, WFS-only** | 62.07% | **2436 W** | **12.25** | **0.781** | **41.7%** |
+
+Removing the privileged inputs costs **1.3%** of delivered power and makes the
+controller *safer*. On the held-out blooming-only split it is actually better
+(3036 W vs 2854 W). **The advantage does not come from data the baseline
+lacks.**
 
 ### 3 kW — the compliant operating point
 
 | split | strategy | η | delivered | breach |
 |---|---|---|---|---|
-| test | uncompensated | 63.35% | 1236 W | **4%** |
-| test | AO closed-loop | 64.25% | 1247 W | **4%** |
-| test | learned | 71.29% | 1653 W | 29% |
+| test | uncompensated | 63.35% | 1236 W | **4.2%** |
+| test | AO closed-loop | 64.34% | 1256 W | **2.1%** |
+| test | learned | 71.32% | 1667 W | 29.2% |
 | bloom_only | AO closed-loop | 65.42% | 1390 W | **0%** |
-| bloom_only | **learned** | **70.75%** | **1893 W** | **0%** |
+| bloom_only | **learned** | **70.40%** | **1887 W** | **0%** |
 
-The one clean 0%-breach headline: **+36% over classical AO with zero ceiling
-violations** — in the turbulence-free regime.
+The one clean 0%-breach headline: **+35.8% over classical AO with zero ceiling
+violations** — in the turbulence-free regime. On the full test split the
+controller spends the derate margin instead: +33% power at 29% breach. **At
+3 kW you can have compliance or the AI gain, not both.**
 
 ### Out of distribution, everything fails
 
 At Cn² 5e-15–2e-14 with 0.8–2 m/s wind, **88–100% of samples breach for every
-strategy**, and classical closed-loop AO is actively harmful (peak 39.4 W/cm²,
-mismatch 0.285, no more power than doing nothing).
+strategy**, and classical closed-loop AO is actively harmful (peak 38.3 W/cm²,
+mismatch down to 0.307). The learned controller is safest on peak but loses
+coupling efficiency badly (36.5% vs 40.4% uncompensated).
 
 ### Inference latency
 
-**186 µs mean / 427 µs p99 on CPU → 5.3 kHz ceiling** (83,488 parameters).
-GPU is *slower* at 429 µs: a 32-output MLP is kernel-launch-bound, not
-compute-bound. This is the **network forward pass only** — a real loop budget
-is dominated by WFS readout, reconstruction and DM settling.
+Both figures from the **same run** (5 kW `safe` model, 83,488 parameters):
+
+| device | mean | p99 | implied ceiling |
+|---|---|---|---|
+| **CPU** | **151.6 µs** | 328.7 µs | 6.6 kHz |
+| GPU (RTX 4050) | 282.4 µs | 374.9 µs | 3.5 kHz |
+
+GPU is *slower*: a 32-output MLP is kernel-launch-bound, not compute-bound.
+This is the **network forward pass only** — a real loop budget is dominated by
+WFS readout, reconstruction and DM settling.
 
 ---
 
@@ -118,17 +147,34 @@ is dominated by WFS readout, reconstruction and DM settling.
 |---|---|---|
 | Vacuum energy conservation (Parseval) | 6.7×10⁻¹⁵ | < 10⁻¹⁰ |
 | Gaussian diffraction vs analytic `w(z)` | 3.6×10⁻¹⁴ % | < 1 % |
-| Grid convergence, N: 512→1024 | 0.020 % | < 2 % |
-| Step convergence, n_z: 100→200 | 0.0011 % | < 2 % |
+| Grid convergence, N: 512→1024 *(n_z fixed)* | 0.018 % | < 2 % |
+| Step convergence, n_z: 100→200 *(N fixed)* | 0.0011 % | < 2 % |
+| Max **raw** phase gradient per cell | 0.0040 rad | < π |
 | Blooming centroid shift | −2.96 mm, **upwind** | must be < 0 |
 | Turbulence r₀ recovery | 19.9 % | < 25 % |
+| **Return beacon layer order** | `[7,6,…,0]` | must be reversed |
 | Torch engine vs NumPy reference | 0.0022 % | < 1 % |
 
-**Two real bugs were caught by these gates**, which is the point of having
-them: the von Kármán PSD coefficient was being applied in angular wavenumber
-when it belongs to cyclic frequency (every screen **21.4× too weak**), and the
-finite-range beacon contributed **1.095 rad of uncalibrated defocus** that
-would have defocused the uplink.
+**Three bugs were caught by these gates during development** — the von Kármán
+PSD coefficient applied in angular wavenumber when it belongs to cyclic
+frequency (every screen **21.4× too weak**), **1.095 rad** of uncalibrated
+beacon defocus, and a slope reconstructor that divided by a field with genuine
+nulls.
+
+**A fourth was caught by independent review, after publication, and the gates
+missed it.** The return beacon applied an extra reversal after an `argsort`
+that had already reversed the layer ordering, so the downlink traversed the
+turbulence screens `0→7` — the same order as the uplink — instead of `7→0`.
+Every wavefront measurement was taken through the wrong atmosphere. All
+controller numbers above are post-fix, with datasets regenerated and models
+retrained from scratch. A new gate now tags each screen and asserts the order
+the propagator actually consumes them in.
+
+Also fixed in the same pass: a DM stroke limit that NumPy clipped at ±40 rad
+and PyTorch did not clamp at all; a convergence test that varied N and n_z
+simultaneously; an aliasing check that called `np.unwrap` before differencing,
+removing exactly the >π steps it existed to find; and sidecars containing the
+bare token `Infinity`, which strict JSON parsers reject.
 
 ---
 
@@ -143,6 +189,10 @@ to bind, so the network bought power by cooking the receiver.
 | 3 | 0 | 2745 W | 14.93 | **100%** |
 | 300 | 0 | 2694 W | 12.56 | 96% |
 | 300 | 60 | 2498 W | 10.66 | 54% |
+
+*(Pre-bugfix figures, retained because this ablation is what motivated the
+final objective. The λ=300/60 row corresponds to the 43.8%-breach result in
+the table above once the beacon fix is applied.)*
 
 An area-averaged overshoot term does not bind — one hot speckle barely moves
 an area mean. The failed models and their results are kept in the repository.
@@ -199,12 +249,16 @@ python -m ai.physics_torch
 
 # 2. 5 kW: datasets (~5 min), training (~11 min), evaluation (~6 min)
 python -m ai.controller --generate --train --evaluate \
-       --lambda-ceiling 300 --lambda-peak 60 --tag safe
+       --lambda-ceiling 300 --lambda-peak 60 --tag safe --seed 0
+
+# 2b. Fair-input ablation: no ground-truth atmosphere, same datasets
+python -m ai.controller --train --evaluate --wfs-only \
+       --lambda-ceiling 300 --lambda-peak 60 --tag safe_wfs_only --seed 0
 
 # 3. 3 kW compliant operating point
 python -m ai.controller --generate --train --evaluate --power 3000 \
        --ds-tag _3kw --lambda-ceiling 300 --lambda-peak 400 \
-       --peak-margin 0.78 --tag safe_3kw_topk
+       --peak-margin 0.78 --tag safe_3kw_topk --seed 0
 
 # 4. Export the representative case through the VALIDATED NumPy engine
 python -m ai.export_case --split test --tag safe
@@ -216,9 +270,14 @@ python make_figures.py
 blender --background --python blender/render_scene.py -- --split test
 ```
 
-Generated `.npy` / `.npz` / `.pt` artefacts are gitignored; the `.json`
-provenance sidecars are committed, so the exact configuration behind every
-figure is in the repository even though the arrays are not.
+**The trained weights are committed** (`data/controller_safe*.pt`, ~340 KB
+each), so steps 2–3 can be replayed with `--evaluate` alone — no dataset
+regeneration, no retraining. Generated `.npy` / `.npz` arrays are gitignored;
+their `.json` provenance sidecars are committed, so the exact configuration
+behind every figure is in the repository even though the arrays are not.
+
+Training is seeded but not bit-reproducible: cuDNN kernel selection is
+nondeterministic, so expect variation in the third significant figure.
 
 Produced on an RTX 4050 Laptop (6 GB), i7-13650HX, 16 GB RAM, Blender 5.2.1
 LTS with Cycles/OptiX.

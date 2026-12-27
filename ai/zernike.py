@@ -24,6 +24,14 @@ import numpy as np
 N_MODES_DEFAULT = 32
 FIRST_NOLL = 2          # skip piston
 
+# Single source of truth for the mirror's stroke, in radians of surface phase.
+# BOTH the NumPy DeformableMirror and the PyTorch path in ai/controller.py
+# must clamp to this same bound: they previously disagreed (NumPy clipped at
+# 40 rad, torch did not clamp at all), so the controller could be trained
+# against a mirror with unlimited stroke and then evaluated against a clipped
+# one.
+STROKE_LIMIT_RAD = 40.0
+
 
 def noll_to_nm(j: int) -> tuple[int, int]:
     """Convert a 1-based Noll index to (radial order n, azimuthal order m)."""
@@ -98,7 +106,7 @@ class DeformableMirror:
     def __init__(self, grid_n: int, grid_size: float,
                  aperture_diameter: float = 0.30,
                  n_modes: int = N_MODES_DEFAULT,
-                 stroke_limit_rad: float = 40.0):
+                 stroke_limit_rad: float = STROKE_LIMIT_RAD):
         self.n_modes = n_modes
         self.stroke_limit_rad = stroke_limit_rad
         self.basis, self.mask = zernike_basis(

@@ -88,8 +88,14 @@ class Grid:
         it is cheap and catches an under-resolved lens or phase screen before
         it quietly corrupts a whole run.
         """
-        dphi_x = np.abs(np.diff(np.unwrap(phase, axis=1), axis=1))
-        dphi_y = np.abs(np.diff(np.unwrap(phase, axis=0), axis=0))
+        # RAW differences, deliberately NOT unwrapped. The whole point is to
+        # detect cell-to-cell phase steps above pi, which is exactly what
+        # np.unwrap would silently remove -- unwrapping first guarantees the
+        # check passes and makes it useless. These arrays hold accumulated
+        # (already continuous) phase, not wrapped phase, so no unwrap is
+        # warranted in the first place.
+        dphi_x = np.abs(np.diff(phase, axis=1))
+        dphi_y = np.abs(np.diff(phase, axis=0))
         return float(max(dphi_x.max(initial=0.0), dphi_y.max(initial=0.0)))
 
     def fresnel_sampling_ratio(self, wavelength: float, dz: float) -> float:

@@ -119,8 +119,11 @@ def gate_convergence(tol_percent: float = 2.0) -> dict:
     hardest-to-resolve term, and turbulence would add run-to-run noise that
     masks a genuine convergence trend.
     """
+    # N-series at FIXED n_z=100, then an n_z-series at FIXED N=1024. The
+    # previous version compared (1024,100) against (512,50), varying BOTH at
+    # once, so neither number isolated what it claimed to.
     rows = []
-    for n, nz in [(256, 50), (512, 50), (512, 100), (1024, 100), (1024, 200)]:
+    for n, nz in [(256, 100), (512, 100), (1024, 100), (1024, 200)]:
         cfg = SimConfig(grid_n=n, n_z=nz, n_slices=0)
         cfg.enable_turbulence = False
         r = propagate(cfg, record_slices=False)
@@ -135,18 +138,20 @@ def gate_convergence(tol_percent: float = 2.0) -> dict:
         })
 
     ref = rows[-1]["coupling_efficiency"]
+    # N: 512 -> 1024 with n_z held at 100
     grid_delta = 100.0 * abs(
-        rows[3]["coupling_efficiency"] - rows[1]["coupling_efficiency"]) / ref
+        rows[2]["coupling_efficiency"] - rows[1]["coupling_efficiency"]) / ref
+    # n_z: 100 -> 200 with N held at 1024
     step_delta = 100.0 * abs(
-        rows[4]["coupling_efficiency"] - rows[3]["coupling_efficiency"]) / ref
+        rows[3]["coupling_efficiency"] - rows[2]["coupling_efficiency"]) / ref
 
     worst_grad = max(r["max_phase_grad_rad"] for r in rows)
 
     return {
         "name": "grid and step convergence",
         "rows": rows,
-        "grid_doubling_change_percent": grid_delta,
-        "step_doubling_change_percent": step_delta,
+        "grid_doubling_change_percent_nz_fixed_100": grid_delta,
+        "step_doubling_change_percent_N_fixed_1024": step_delta,
         "tolerance_percent": tol_percent,
         "max_phase_gradient_rad_per_cell": worst_grad,
         "aliasing_safe": bool(worst_grad < np.pi),
@@ -241,6 +246,88 @@ def check_turbulence_statistics(tol_percent: float = 25.0) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Gate 7 -- the return beacon must traverse the screens in REVERSE order
+# ---------------------------------------------------------------------------
+
+def gate_beacon_reverse_order() -> dict:
+    """The downlink beacon must meet turbulence layer 7 first and layer 0 last.
+
+    Regression test for a real bug: the beacon path applied an extra [::-1]
+    after an argsort that had already reversed the ordering, so the beacon
+    traversed the screens 0,1,...,7 -- exactly the uplink order. Every
+    wavefront measurement was then taken through the wrong atmosphere.
+
+    Rather than re-deriving the index arithmetic (which would just repeat the
+    bug if the derivation were wrong), this tags each screen with a unique
+    marker and records the order the propagator actually consumes them in.
+    """
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import numpy as _np
+    import torch
+
+    from ai import baseline as bl
+    from ai.physics_torch import TorchPropagator, TorchSetup
+
+    n_z, n_screens, grid_n = 40, 8, 64
+    setup = TorchSetup(grid_n=grid_n, n_z=n_z, grid_size=1.2,
+                       cells_per_string=8, n_strings=8)
+    beacon_prop = TorchPropagator(
+        TorchSetup(**{**setup.__dict__, "wavelength": bl.BEACON_WAVELENGTH}))
+
+    stride = max(1, n_z // n_screens)
+    screen_steps = [min(i * stride, n_z - 1) for i in range(n_screens)]
+
+    # Tag screen i with the constant value (i + 1); the phase screens are
+    # otherwise uniform, so whatever the propagator applies at step j is
+    # identifiable by its value.
+    screens = _np.stack([_np.full((grid_n, grid_n), float(i + 1))
+                         for i in range(n_screens)]).astype(_np.float32)
+
+    seen: list[int] = []
+    real_dense = bl._propagate_with_dense_phase
+
+    def spy(prop, u, sc, steps, dense_phase, extinction):
+        mapping = {st: i for i, st in enumerate(steps)}
+        for step in range(prop.s.n_z):
+            if step in mapping:
+                tag = float(sc[0, mapping[step]].mean())
+                seen.append(int(round(tag / (1064e-9 / bl.BEACON_WAVELENGTH)))
+                            - 1)
+        return u
+
+    def spy_plain(u, sc, bloom, ext, steps):
+        mapping = {st: i for i, st in enumerate(steps)}
+        for step in range(n_z):
+            if step in mapping:
+                tag = float(sc[0, mapping[step]].mean())
+                seen.append(int(round(tag / (1064e-9 / bl.BEACON_WAVELENGTH)))
+                            - 1)
+        return torch.zeros((1, grid_n, grid_n), dtype=torch.complex64,
+                           device=beacon_prop.device)
+
+    original = beacon_prop.propagate
+    beacon_prop.propagate = spy_plain
+    bl._propagate_with_dense_phase = spy
+    try:
+        bl._beacon_pupil_field(beacon_prop, grid_n, beacon_prop.dx,
+                               screens, screen_steps, None)
+    finally:
+        beacon_prop.propagate = original
+        bl._propagate_with_dense_phase = real_dense
+
+    expected = list(range(n_screens - 1, -1, -1))     # 7,6,5,4,3,2,1,0
+    return {
+        "name": "return beacon traverses screens in reverse order",
+        "uplink_order": list(range(n_screens)),
+        "beacon_order_observed": seen,
+        "beacon_order_expected": expected,
+        "status": _status(seen == expected),
+    }
+
+
+# ---------------------------------------------------------------------------
 # Check 6 -- absorption sensitivity
 # ---------------------------------------------------------------------------
 
@@ -280,6 +367,7 @@ def run_all() -> int:
         gate_convergence(),
         gate_blooming_signature(),
         check_turbulence_statistics(),
+        gate_beacon_reverse_order(),
     ]
 
     print("=" * 72)

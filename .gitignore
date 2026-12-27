@@ -8,6 +8,20 @@ data/*.pt
 # a sidecar without its array is still a complete record of what was run.
 !data/*.json
 
+# Keep the trained controller weights (~340 KB each). They are small enough to
+# version, and without them nobody can reproduce the AI results without a
+# ~20-minute dataset regeneration and training run per operating point. The
+# .pt files are the only artefacts here that cannot be regenerated bit-exactly
+# from the committed source alone, since training touches nondeterministic
+# cuDNN kernels even under a fixed seed.
+# Only the three CURRENT models, listed explicitly. A glob would also sweep in
+# superseded pre-bugfix tuning attempts (controller_safe_3kw.pt,
+# controller_safe_3kw_strict.pt), and shipping stale weights beside
+# post-bugfix documentation would mislead anyone who replayed them.
+!data/controller_safe.pt
+!data/controller_safe_wfs_only.pt
+!data/controller_safe_3kw_topk.pt
+
 # Python
 __pycache__/
 *.pyc

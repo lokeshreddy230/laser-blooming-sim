@@ -153,10 +153,22 @@ def _beacon_pupil_field(beacon_prop: TorchPropagator,
     u = np.exp(-(rr / beacon_w0) ** 2).astype(np.complex64)
     u /= np.sqrt((np.abs(u) ** 2).sum() * dx * dx)
 
+    # Downlink step j corresponds to uplink step (n_z - 1 - j), so a screen
+    # sitting at uplink step `st` is met at downlink step `n_z - 1 - st`.
+    # argsort of those downlink positions ALREADY yields the screen indices in
+    # the order the beacon meets them (nearest the UAV first, i.e. 7,6,...,0).
+    #
+    # BUGFIX: this previously applied an extra [::-1] after the argsort, which
+    # reversed an already-reversed list and made the beacon traverse the
+    # screens 0,1,...,7 -- the same order as the uplink. The return path was
+    # therefore not a return path at all, and every wavefront measurement
+    # (both the AO baseline's and the network's input) was taken through the
+    # wrong atmosphere. `gate_beacon_reverse_order` in sim/validate.py pins
+    # this down so it cannot regress.
     n_z = beacon_prop.s.n_z
     rev_steps = [n_z - 1 - st for st in screen_steps]
     order = np.argsort(rev_steps)
-    screens_rev = screens[order][::-1].copy()
+    screens_rev = screens[order].copy()
     steps_rev = sorted(rev_steps)
 
     k_beacon = 2.0 * np.pi / BEACON_WAVELENGTH

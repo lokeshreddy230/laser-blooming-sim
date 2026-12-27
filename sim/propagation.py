@@ -254,6 +254,35 @@ def propagate(config: SimConfig,
 # Persistence
 # ---------------------------------------------------------------------------
 
+def _json_safe(obj):
+    """Recursively replace non-finite floats so the output is STRICT JSON.
+
+    json.dumps writes inf as the bare token `Infinity`, which is valid
+    JavaScript but NOT valid JSON: strict parsers (Rust serde_json, Go
+    encoding/json, jq --strict, many JS validators) reject the whole file.
+    A collimated beam legitimately has focal_length = inf, so this is a real
+    case, not a corner one. Non-finite values become the strings "Infinity",
+    "-Infinity" and "NaN", which survive float() on the way back in.
+    """
+    import math
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, (float, np.floating)):
+        f = float(obj)
+        if math.isnan(f):
+            return "NaN"
+        if math.isinf(f):
+            return "Infinity" if f > 0 else "-Infinity"
+        return f
+    if isinstance(obj, (np.integer,)):
+        return int(obj)
+    if isinstance(obj, np.ndarray):
+        return _json_safe(obj.tolist())
+    return obj
+
+
 def save_result(result: dict, name: str, directory: Path = DATA_DIR) -> Path:
     """Write intensity slices as .npy with a .json provenance sidecar.
 
@@ -287,7 +316,8 @@ def save_result(result: dict, name: str, directory: Path = DATA_DIR) -> Path:
         },
     }
     json_path = directory / f"{name}.json"
-    json_path.write_text(json.dumps(sidecar, indent=2, default=str))
+    json_path.write_text(json.dumps(_json_safe(sidecar), indent=2,
+                                    default=str, allow_nan=False))
     return json_path
 
 

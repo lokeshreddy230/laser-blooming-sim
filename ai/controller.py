@@ -43,7 +43,8 @@ from .baseline import (BEACON_WAVELENGTH, SlopeReconstructor,
 from .dataset import (DATA_DIR, FEATURE_NAMES, IN_DIST, OOD, TX_APERTURE,
                       generate, load, save, feature_stats)
 from .physics_torch import TorchPropagator, TorchSetup
-from .zernike import DeformableMirror, N_MODES_DEFAULT
+from .zernike import (DeformableMirror, N_MODES_DEFAULT,
+                      STROKE_LIMIT_RAD)
 
 MODEL_PATH = DATA_DIR / "controller.pt"
 RESULTS_PATH = Path(__file__).resolve().parent.parent / "docs" / "module2_results.json"
@@ -57,12 +58,20 @@ class ZernikeController(nn.Module):
     """MLP mapping (atmospheric conditions, WFS modes) -> DM modal command."""
 
     def __init__(self, n_features: int = 4, n_modes: int = N_MODES_DEFAULT,
-                 hidden: int = 256, residual_scale: float = 5.0):
+                 hidden: int = 256, residual_scale: float = 5.0,
+                 wfs_only: bool = False):
         super().__init__()
         self.n_modes = n_modes
         self.residual_scale = residual_scale
+        # wfs_only drops the ground-truth atmospheric scalars (Cn2, wind, RH,
+        # temperature) from the input, leaving only the 32 wavefront-sensor
+        # modes -- exactly what the classical AO loop sees. Without it the
+        # network is handed state a fielded system would have to estimate,
+        # and the comparison is not like for like.
+        self.wfs_only = wfs_only
+        in_dim = n_modes if wfs_only else n_features + n_modes
         self.net = nn.Sequential(
-            nn.Linear(n_features + n_modes, hidden), nn.GELU(),
+            nn.Linear(in_dim, hidden), nn.GELU(),
             nn.Linear(hidden, hidden), nn.GELU(),
             nn.Linear(hidden, n_modes),
         )
@@ -72,7 +81,8 @@ class ZernikeController(nn.Module):
 
     def forward(self, feats_n: torch.Tensor, wfs_n: torch.Tensor,
                 wfs_raw: torch.Tensor) -> torch.Tensor:
-        delta = self.net(torch.cat([feats_n, wfs_n], dim=-1))
+        x = wfs_n if self.wfs_only else torch.cat([feats_n, wfs_n], dim=-1)
+        delta = self.net(x)
         return -wfs_raw + self.residual_scale * torch.tanh(delta)
 
 
@@ -80,9 +90,16 @@ class ZernikeController(nn.Module):
 # Helpers
 # ---------------------------------------------------------------------------
 
-def dm_phase_torch(basis: torch.Tensor, coeffs: torch.Tensor) -> torch.Tensor:
-    """[B, n_modes] coefficients -> [B, N, N] phase screen."""
-    return torch.einsum("bm,mij->bij", coeffs, basis)
+def dm_phase_torch(basis: torch.Tensor, coeffs: torch.Tensor,
+                   stroke_limit_rad: float = STROKE_LIMIT_RAD) -> torch.Tensor:
+    """[B, n_modes] coefficients -> [B, N, N] phase screen, stroke-limited.
+
+    Clamped to the SAME bound as the NumPy DeformableMirror. Without this the
+    network trains against a mirror with infinite stroke and is then scored
+    against a clipped one, which flatters training and is not a real device.
+    """
+    screen = torch.einsum("bm,mij->bij", coeffs, basis)
+    return torch.clamp(screen, -stroke_limit_rad, stroke_limit_rad)
 
 
 def run_batch(prop: TorchPropagator, u0: torch.Tensor, basis: torch.Tensor,
@@ -134,9 +151,11 @@ def train(setup: TorchSetup, bundle: dict, epochs: int = 40,
           batch_size: int = 8, lr: float = 3e-4,
           lambda_ceiling: float = 300.0, lambda_peak: float = 60.0,
           peak_margin: float = 0.80, tag: str = "constrained",
+          wfs_only: bool = False, seed: int = 0,
           verbose: bool = True) -> dict:
     prop = TorchPropagator(setup)
     dev = prop.device
+    torch.manual_seed(seed)          # deterministic weight init
 
     dm = DeformableMirror(setup.grid_n, setup.grid_size, TX_APERTURE)
     basis = torch.from_numpy(dm.basis).to(torch.float32).to(dev)
@@ -159,12 +178,13 @@ def train(setup: TorchSetup, bundle: dict, epochs: int = 40,
         .unsqueeze(0).to(dev)
 
     model = ZernikeController(n_features=len(FEATURE_NAMES),
-                              n_modes=dm.n_modes).to(dev)
+                              n_modes=dm.n_modes,
+                              wfs_only=wfs_only).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
 
     n = feats.shape[0]
-    rng = np.random.default_rng(0)
+    rng = np.random.default_rng(seed)
     history = []
 
     for epoch in range(epochs):
@@ -205,6 +225,7 @@ def train(setup: TorchSetup, bundle: dict, epochs: int = 40,
     torch.save({"state_dict": model.state_dict(),
                 "lambda_ceiling": lambda_ceiling,
                 "lambda_peak": lambda_peak,
+                "wfs_only": wfs_only,
                 "stats": {k: v.tolist() if isinstance(v, np.ndarray) else v
                           for k, v in stats.items()}},
                DATA_DIR / f"controller_{tag}.pt")
@@ -368,6 +389,12 @@ def main() -> None:
     ap.add_argument("--lambda-ceiling", type=float, default=300.0)
     ap.add_argument("--lambda-peak", type=float, default=60.0)
     ap.add_argument("--peak-margin", type=float, default=0.80)
+    ap.add_argument("--wfs-only", action="store_true",
+                    help="train/evaluate without ground-truth atmosphere "
+                         "scalars, so the AI sees exactly what classical AO "
+                         "sees")
+    ap.add_argument("--seed", type=int, default=0,
+                    help="training shuffle/init seed, for reproducibility")
     ap.add_argument("--tag", default="constrained")
     ap.add_argument("--power", type=float, default=5000.0)
     ap.add_argument("--ds-tag", default="",
@@ -397,12 +424,14 @@ def main() -> None:
         out = train(setup, tr, epochs=args.epochs, batch_size=args.batch,
                     lambda_ceiling=args.lambda_ceiling,
                     lambda_peak=args.lambda_peak,
-                    peak_margin=args.peak_margin, tag=args.tag)
+                    peak_margin=args.peak_margin, tag=args.tag,
+                    wfs_only=args.wfs_only, seed=args.seed)
         model, stats = out["model"], out["stats"]
     elif args.evaluate:
         ck = torch.load(DATA_DIR / f"controller_{args.tag}.pt",
                         map_location=dev, weights_only=False)
-        model = ZernikeController(n_features=len(FEATURE_NAMES)).to(dev)
+        model = ZernikeController(n_features=len(FEATURE_NAMES),
+                                  wfs_only=ck.get("wfs_only", False)).to(dev)
         model.load_state_dict(ck["state_dict"])
         stats = {k: np.asarray(v) for k, v in ck["stats"].items()}
         out = {"history": []}
@@ -411,7 +440,11 @@ def main() -> None:
         # A 32-output MLP is launch-bound on a GPU, not compute-bound, so the
         # CPU number is the relevant one for a real control loop. Report both.
         lat_gpu = measure_latency(model, dev)
-        cpu_model = ZernikeController(n_features=len(FEATURE_NAMES)).to("cpu")
+        # Must mirror the trained model's input width: a wfs_only model has
+        # 32 inputs, not 36, and load_state_dict rejects the mismatch.
+        cpu_model = ZernikeController(
+            n_features=len(FEATURE_NAMES),
+            wfs_only=getattr(model, "wfs_only", False)).to("cpu")
         cpu_model.load_state_dict({k: v.cpu()
                                    for k, v in model.state_dict().items()})
         lat_cpu = measure_latency(cpu_model, torch.device("cpu"))
